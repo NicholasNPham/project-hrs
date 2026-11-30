@@ -1,8 +1,8 @@
 """Prepare the day's folder on the network drive.
 
 Each day gets one folder under the hearings root, named for the date, with
-four subfolders. HRS fills only CCIS; the other three are made empty for
-staff to fill by hand.
+four subfolders. HRS fills CCIS from the booking sheet and Affidavit from the
+service emails; PTR and VIC are made empty for staff to fill by hand.
 """
 
 from datetime import date
@@ -10,8 +10,9 @@ from pathlib import Path
 
 from exceptions import SystemProblem
 
+AFFIDAVIT_FOLDER = "Affidavit"
 CCIS_FOLDER = "CCIS"
-SUBFOLDERS = ("Affidavit", CCIS_FOLDER, "PTR", "VIC")
+SUBFOLDERS = (AFFIDAVIT_FOLDER, CCIS_FOLDER, "PTR", "VIC")
 
 # Windows does not allow slashes in a folder name.
 DATE_FOLDER_FORMAT = "%m.%d.%Y"
@@ -54,3 +55,13 @@ def prepare_day_folder(root: Path, day: date) -> Path:
             f"Could not create today's folders: {type(error).__name__}"
         ) from error
     return folder / CCIS_FOLDER
+
+
+def prepare_affidavit_folder(root: Path, day: date) -> Path:
+    """Create the day's four folders if needed and return the Affidavit folder.
+
+    All four are made, not just Affidavit, because the affidavit run can come
+    before the booking run on a day that one is late or failed, and staff
+    expect the full set either way.
+    """
+    return prepare_day_folder(root, day).parent / AFFIDAVIT_FOLDER

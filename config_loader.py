@@ -34,6 +34,8 @@ PLACEHOLDERS = frozenset({
     "PASTE-TENANT-ID",
     "PASTE-CLIENT-ID",
     "PASTE-SUBJECT-PHRASE",
+    "PASTE-FOLDER-NAME",
+    "PASTE-FINISHED-FOLDER-NAME",
 })
 
 # Settings that moved to Credential Manager or were dropped. Seeing one means
@@ -160,6 +162,18 @@ def load_config(path: Path = CONFIG_PATH) -> dict:
     graph["check_every_minutes"] = _number(graph, "check_every_minutes", "graph")
     if graph["check_every_minutes"] < 1:
         raise ConfigProblem("graph.check_every_minutes must be 1 or more.")
+
+    affidavits = _section(config, "affidavits")
+    for key in ("folder", "finished_folder", "subject_contains",
+                "done_category", "problem_category"):
+        affidavits[key] = _text(affidavits, key, "affidavits")
+    # The same name for both would read finished email again, or mark a
+    # problem email as done, so each pair must differ.
+    for first, second in (("folder", "finished_folder"), ("done_category", "problem_category")):
+        if affidavits[first].casefold() == affidavits[second].casefold():
+            raise ConfigProblem(
+                f"affidavits.{first} and affidavits.{second} must be different."
+            )
 
     paths = _section(config, "paths")
     paths["hearings_root"] = _path(_text(paths, "hearings_root", "paths"))

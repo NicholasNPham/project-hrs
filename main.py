@@ -9,6 +9,7 @@
     python main.py                                like --email, but asks first (double-click)
     python main.py --setup                        store secrets, confirm the drive folder
     python main.py --drive                        confirm or change the drive folder only
+    python main.py --affidavits                   save today's new service emails as PDFs
 
 Add --headless or --no-headless to any run to override ccis.headless for
 that run only; config.yaml is not changed.
@@ -29,8 +30,15 @@ log, and works from that copy. If today's email has not arrived, it checks
 again every graph.check_every_minutes until graph.check_until, then stops.
 --limit works with either source.
 
-Console and log lines name spreadsheet rows, never people, so either is safe
-to paste. The PDFs themselves are named LAST_FIRST.pdf and go into
+--affidavits joins each new service-of-court email's attachments into one
+PDF named LAST, FIRST MIDDLE UCN.pdf in <hearings_root>/<mm.dd.yyyy>/Affidavit,
+then marks the email with a category so it is never handled twice. It is
+meant to run every few minutes through the day, writes its own log
+(YYYY-MM-DD affidavits.log) and holds its own lock, so it never waits on the
+booking run.
+
+Console and log lines name spreadsheet rows or email numbers, never people,
+so either is safe to paste. The PDFs themselves are named LAST_FIRST.pdf and go into
 <hearings_root>/<mm.dd.yyyy>/CCIS, so a trial root inside the project must
 be gitignored, as test/ is.
 """
@@ -49,16 +57,27 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
+from affidavits import (
+    USUAL_DOCUMENTS,
+    WordConverter,
+    as_pdfs,
+    file_name,
+    join_pdfs,
+    parse_subject,
+    pick_attachments,
+    save_unique,
+)
 from ccis import CcisSession
 from config_loader import APP_ROOT, CONFIG_PATH, load_config
 from credentials import MissingCredentials, run_setup
 from drive_setting import change_drive, confirm_drive
 from excel_reader import HEADER_SCAN_ROWS, SUFFIXES, Person, find_columns, read_people
 from exceptions import ConfigProblem, RowProblem, SystemProblem
-from folders import check_root, day_folder, prepare_day_folder
-from graph_client import BookingSheet, EmailNotArrived, GraphClient
+from folders import check_root, day_folder, prepare_affidavit_folder, prepare_day_folder
+from graph_client import BookingSheet, EmailNotArrived, GraphClient, MailItem
 from logger import get_logger, setup_logging
-from run_guard import finished_today, mark_finished, single_run
+from run_guard import AFFIDAVIT_LOCK_FILE, finished_today, mark_finished, single_run
+from word_to_pdf import convert as convert_word
 
 # Anything outside these is replaced in file names. Windows refuses some
 # characters outright, and a stray one would fail the write for that person.
@@ -171,7 +190,9 @@ def search_people(
     return outcomes
 
 
-def start(interactive: bool = False, headless: bool | None = None) -> tuple[dict, date]:
+def start(
+    interactive: bool = False, headless: bool | None = None, log_suffix: str = ""
+) -> tuple[dict, date]:
     """Load config and start the day's log. Returns the config and the run date.
 
     One date serves the log, the email search and the day folder, so a run
@@ -181,6 +202,8 @@ def start(interactive: bool = False, headless: bool | None = None) -> tuple[dict
     the drive folder is shown for the person to confirm or change. Both
     happen before logging starts, so the folder never reaches the log.
     headless, when given, replaces ccis.headless for this run only.
+    log_suffix is added to the log's name, so a run that can overlap the
+    booking run writes its own file instead of sharing one.
     """
     try:
         config = load_config()
@@ -197,8 +220,16 @@ def start(interactive: bool = False, headless: bool | None = None) -> tuple[dict
     if headless is not None:
         config["ccis"]["headless"] = headless
     today = date.today()
-    setup_logging(config["paths"]["logs"] / f"{today:%Y-%m-%d}.log")
+    setup_logging(config["paths"]["logs"] / f"{today:%Y-%m-%d}{log_suffix}.log")
     return config, today
+
+
+def graph_client(config: dict) -> GraphClient:
+    """Build the Graph client from config."""
+    graph = config["graph"]
+    return GraphClient(
+        graph["tenant_id"], graph["client_id"], graph["client_secret"], graph["mailbox"]
+    )
 
 
 def wait_for_email(
@@ -247,9 +278,7 @@ def fetch_from_email(config: dict, today: date) -> tuple[Path, str]:
     file name the sheet had on the email.
     """
     graph = config["graph"]
-    client = GraphClient(
-        graph["tenant_id"], graph["client_id"], graph["client_secret"], graph["mailbox"]
-    )
+    client = graph_client(config)
     sheet = wait_for_email(
         lambda: client.fetch_booking_sheet(today, graph["sender"], graph["subject_contains"]),
         today,
@@ -369,6 +398,127 @@ def _guarded_run(
     return 0
 
 
+def affidavits() -> int:
+    """Start the day's affidavit log, take the affidavit lock, and handle new emails."""
+    config, today = start(log_suffix=" affidavits")
+    with single_run(config["paths"]["logs"], AFFIDAVIT_LOCK_FILE):
+        return run_affidavits(config, today, graph_client(config), convert_word)
+
+
+def run_affidavits(
+    config: dict,
+    today: date,
+    client: GraphClient,
+    word_to_pdf: WordConverter | None = None,
+) -> int:
+    """Save each of today's new service emails as one PDF in today's Affidavit folder.
+
+    Each email ends one of two ways. Saved: the PDF is written, then the
+    email gets the done category and is marked read, then it is moved to the
+    finished folder. Needs a look: it gets the problem category and stays
+    where it is. Either category makes later runs skip it.
+
+    Marking is what stops an email being handled twice, so a failure to mark
+    stops the run; the saved PDF is kept, since the mark may have gone
+    through with only its answer lost. Moving is a tidy-up: a failure there
+    is logged and the run goes on.
+
+    Log lines name emails by their number in this run, never by subject,
+    name or case number.
+
+    Raises:
+        SystemProblem: On a Graph failure, a missing mail folder, an
+            unreachable drive, or a failure to mark an email.
+    """
+    log = get_logger()
+    settings = config["affidavits"]
+    root = config["paths"]["hearings_root"]
+    done, problem = settings["done_category"], settings["problem_category"]
+    # Before Graph, so a dropped drive is reported even on a quiet day.
+    check_root(root)
+
+    folder_id = client.find_folder(settings["folder"], "affidavits.folder")
+    finished_id = client.find_folder(settings["finished_folder"], "affidavits.finished_folder")
+    emails = client.todays_messages(folder_id, today, settings["subject_contains"], [done, problem])
+    if not emails:
+        log.info("No new affidavit emails")
+        return 0
+    log.info("New affidavit emails: %d", len(emails))
+
+    saved: list[int] = []
+    needs_a_look: list[int] = []
+    not_moved: list[int] = []
+    # Made on the first email, so a day with none leaves the drive alone.
+    target: Path | None = None
+    for number, email in enumerate(emails, start=1):
+        label = f"Email {number} of {len(emails)}"
+        try:
+            if target is None:
+                target = prepare_affidavit_folder(root, today)
+            saved_as = _save_affidavit(client, email, target, label, word_to_pdf)
+        except RowProblem as error:
+            log.warning("%s: needs a look: %s", label, error)
+            if not client.tag(email.id, problem, mark_read=False):
+                log.warning("%s: could not be marked, it is no longer in the folder", label)
+            needs_a_look.append(number)
+            continue
+
+        try:
+            marked = client.tag(email.id, done, mark_read=True)
+        except SystemProblem as error:
+            raise SystemProblem(
+                f"{label}: PDF saved, but the email could not be marked done, so the "
+                f"next run will save it again as a copy. {error}"
+            ) from error
+        if not marked:
+            log.warning("%s: PDF saved, but the email is no longer in the folder to mark", label)
+
+        try:
+            moved = marked and client.move(email.id, finished_id)
+        except SystemProblem as error:
+            log.warning("%s: saved and marked, but not moved: %s", label, error)
+            moved = False
+        if marked and not moved:
+            not_moved.append(number)
+        saved.append(number)
+        log.info("%s: saved%s", label, "" if saved_as else " as a copy, the name was taken")
+
+    print()
+    print(f"Affidavit emails:     {len(emails)}")
+    print(f"Saved:                {len(saved)}")
+    print(f"Needs a look:         {len(needs_a_look)}")
+    for number in needs_a_look:
+        print(f"  email {number}")
+    if not_moved:
+        print(f"Saved, not moved:     {len(not_moved)}")
+    return 0
+
+
+def _save_affidavit(
+    client: GraphClient,
+    email: MailItem,
+    target: Path,
+    label: str,
+    word_to_pdf: WordConverter | None,
+) -> bool:
+    """Join one email's documents and save them. Returns False if saved as a copy.
+
+    Raises:
+        RowProblem: If the subject, attachments or PDFs need a person.
+        SystemProblem: If Graph fails or the folder cannot be written to.
+    """
+    log = get_logger()
+    filing = parse_subject(email.subject)
+    picked = pick_attachments(client.attachments(email.id))
+    if picked.ignored:
+        log.warning("%s: %d attachment(s) left out, not PDF or Word", label, picked.ignored)
+    if len(picked.documents) > USUAL_DOCUMENTS:
+        log.info("%s: %d documents joined", label, len(picked.documents))
+    pdf = join_pdfs(as_pdfs(picked.documents, word_to_pdf))
+    name = file_name(filing)
+    return save_unique(target, name, pdf).name == name
+
+
 def setup() -> int:
     """Store secrets, confirm the drive folder, then check that everything loads.
 
@@ -456,7 +606,23 @@ def _command(argv: list[str], interactive: bool) -> int:
                         help="confirm or change the drive folder")
     parser.add_argument("--headless", action=argparse.BooleanOptionalAction,
                         help="override ccis.headless for this run only")
+    parser.add_argument("--affidavits", action="store_true",
+                        help="save today's new service emails into Affidavit")
     args = parser.parse_args(argv)
+
+    if args.affidavits:
+        if len(argv) != 1:
+            print("--affidavits is used on its own.")
+            return 2
+        try:
+            return affidavits()
+        except SystemProblem as error:
+            report_stop(f"Stopped: {error}")
+            return 1
+        except (KeyboardInterrupt, EOFError):
+            print()
+            report_stop("Cancelled.")
+            return 1
 
     if args.setup or args.drive:
         if len(argv) != 1:

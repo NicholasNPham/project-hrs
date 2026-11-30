@@ -26,6 +26,8 @@ FILLED = (
     .replace("mailbox@example.com", "mailbox@test.invalid")
     .replace("sender@example.com", "sender@test.invalid")
     .replace("PASTE-SUBJECT-PHRASE", "Daily Bookings")
+    .replace("PASTE-FOLDER-NAME", "Test Papers")
+    .replace("PASTE-FINISHED-FOLDER-NAME", "Test Papers Finished")
 )
 
 SECRETS = {
@@ -59,6 +61,64 @@ def test_filled_example_loads(tmp_path: Path) -> None:
     assert config["graph"]["check_every_minutes"] == 10
     assert config["paths"]["hearings_root"] == APP_ROOT / "test"
     assert config["paths"]["chromedriver"] is None
+
+
+def test_affidavits_section_loads(tmp_path: Path) -> None:
+    """The affidavit settings come through as filled in."""
+    affidavits = load_config(_write(tmp_path, FILLED))["affidavits"]
+
+    assert affidavits == {
+        "folder": "Test Papers",
+        "finished_folder": "Test Papers Finished",
+        "subject_contains": "service of court document",
+        "done_category": "Green category",
+        "problem_category": "Red category",
+    }
+
+
+@pytest.mark.parametrize("placeholder", ["PASTE-FOLDER-NAME", "PASTE-FINISHED-FOLDER-NAME"])
+def test_affidavit_folders_must_be_filled_in(tmp_path: Path, placeholder: str) -> None:
+    """A folder left as the placeholder stops the run at startup."""
+    text = FILLED.replace(
+        "Test Papers Finished" if "FINISHED" in placeholder else '"Test Papers"',
+        placeholder if "FINISHED" in placeholder else f'"{placeholder}"',
+    )
+
+    with pytest.raises(ConfigProblem, match="not filled in"):
+        load_config(_write(tmp_path, text))
+
+
+@pytest.mark.parametrize("key", ["folder", "finished_folder", "subject_contains",
+                                 "done_category", "problem_category"])
+def test_each_affidavit_setting_is_required(tmp_path: Path, key: str) -> None:
+    """No defaults: a deleted line is named."""
+    # Only within the affidavits section; graph has a subject_contains too.
+    start = FILLED.index("affidavits:")
+    end = FILLED.index("paths:")
+    section = "".join(line for line in FILLED[start:end].splitlines(keepends=True)
+                      if not line.startswith(f"  {key}:"))
+
+    with pytest.raises(ConfigProblem, match=f"affidavits.{key} is missing"):
+        load_config(_write(tmp_path, FILLED[:start] + section + FILLED[end:]))
+
+
+def test_missing_affidavits_section_is_refused(tmp_path: Path) -> None:
+    """An old config.yaml without the section says which section to add."""
+    start = FILLED.index("affidavits:")
+    end = FILLED.index("paths:")
+
+    with pytest.raises(ConfigProblem, match="no 'affidavits' section"):
+        load_config(_write(tmp_path, FILLED[:start] + FILLED[end:]))
+
+
+@pytest.mark.parametrize("old, new, pair", [
+    ('"Test Papers Finished"', '"test papers"', "folder and affidavits.finished_folder"),
+    ('"Red category"', '"GREEN CATEGORY"', "done_category and affidavits.problem_category"),
+])
+def test_affidavit_pairs_must_differ(tmp_path: Path, old: str, new: str, pair: str) -> None:
+    """One folder for both, or one category for both, is refused."""
+    with pytest.raises(ConfigProblem, match=pair):
+        load_config(_write(tmp_path, FILLED.replace(old, new)))
 
 
 def test_unfilled_example_is_refused(tmp_path: Path) -> None:

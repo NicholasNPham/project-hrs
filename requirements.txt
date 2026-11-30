@@ -1,10 +1,13 @@
 openpyxl>=3.1.5
+pypdf>=7.1
 selenium>=4.6
 webdriver-manager
 keyring
 PyYAML
 msal
 requests
+# Word attachments are turned into PDFs through Word itself.
+pywin32>=311
 pytest>=8.3
 # Builds HRS.exe with build.bat. Not needed to run from source.
 pyinstaller

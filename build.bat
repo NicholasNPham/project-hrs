@@ -53,7 +53,9 @@ for %%F in (config.example.yaml install_task.ps1) do (
 echo.
 echo Built dist\HRS\HRS.exe
 echo Copy the whole dist\HRS folder to where HRS will run, then beside HRS.exe:
-echo   1. Copy config.example.yaml to config.yaml and fill it in.
+echo   1. Copy config.example.yaml to config.yaml and fill it in. An older
+echo      config.yaml needs the affidavits section added from the example.
 echo   2. Run HRS.exe --setup as the Windows account that will run it.
 echo   3. As that account: powershell -ExecutionPolicy Bypass -File .\install_task.ps1
+echo      This installs both tasks, "HRS" and "HRS Affidavits".
 endlocal

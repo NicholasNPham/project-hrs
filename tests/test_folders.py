@@ -9,9 +9,36 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from exceptions import SystemProblem  # noqa: E402
-from folders import SUBFOLDERS, prepare_day_folder  # noqa: E402
+from folders import SUBFOLDERS, prepare_affidavit_folder, prepare_day_folder  # noqa: E402
 
 DAY = date(2026, 1, 5)
+
+
+def test_affidavit_folder_makes_all_four(tmp_path: Path) -> None:
+    """Asking for Affidavit first still builds the full day folder."""
+    affidavit = prepare_affidavit_folder(tmp_path, DAY)
+
+    day_folder = tmp_path / "01.05.2026"
+    assert affidavit == day_folder / "Affidavit"
+    assert sorted(p.name for p in day_folder.iterdir()) == sorted(SUBFOLDERS)
+
+
+def test_affidavit_folder_keeps_existing_files(tmp_path: Path) -> None:
+    """A later affidavit run leaves the booking run's PDFs and earlier affidavits alone."""
+    ccis = prepare_day_folder(tmp_path, DAY)
+    (ccis / "DOE_JOHN.pdf").write_bytes(b"%PDF")
+    affidavit = prepare_affidavit_folder(tmp_path, DAY)
+    (affidavit / "DOE, JANE 00-0000-XX-000000-X000-XX.pdf").write_bytes(b"%PDF")
+
+    assert prepare_affidavit_folder(tmp_path, DAY) == affidavit
+    assert (ccis / "DOE_JOHN.pdf").read_bytes() == b"%PDF"
+    assert (affidavit / "DOE, JANE 00-0000-XX-000000-X000-XX.pdf").read_bytes() == b"%PDF"
+
+
+def test_affidavit_folder_missing_root_stops(tmp_path: Path) -> None:
+    """The affidavit run gets the same dropped-drive check as the booking run."""
+    with pytest.raises(SystemProblem, match="cannot be reached"):
+        prepare_affidavit_folder(tmp_path / "missing", DAY)
 
 
 def test_creates_day_folder_with_four_subfolders(tmp_path: Path) -> None:

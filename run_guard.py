@@ -20,6 +20,9 @@ from exceptions import SystemProblem
 
 DONE_MARKER = "HRS complete.txt"
 LOCK_FILE = "hrs.lock"
+# The affidavit run has its own lock, so it is not held up while the booking
+# run waits for its email, and the two never block each other.
+AFFIDAVIT_LOCK_FILE = "hrs-affidavits.lock"
 
 
 class AlreadyRunning(SystemProblem):
@@ -27,8 +30,8 @@ class AlreadyRunning(SystemProblem):
 
 
 @contextmanager
-def single_run(folder: Path) -> Iterator[None]:
-    """Hold folder/hrs.lock for the duration of the with block.
+def single_run(folder: Path, lock_name: str = LOCK_FILE) -> Iterator[None]:
+    """Hold folder/lock_name for the duration of the with block.
 
     Windows releases the lock when the process exits, even after a crash or
     a closed window, so there is never a stale lock to clean up. The file
@@ -39,7 +42,7 @@ def single_run(folder: Path) -> Iterator[None]:
         SystemProblem: If the lock file cannot be opened.
     """
     try:
-        handle = open(folder / LOCK_FILE, "a+")
+        handle = open(folder / lock_name, "a+")
     except OSError as error:
         raise SystemProblem(f"Could not open the lock file: {type(error).__name__}") from error
     try:

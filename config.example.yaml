@@ -58,9 +58,32 @@ graph:
   check_until: "08:00"
   check_every_minutes: 10
 
+affidavits:
+  # HRS.exe --affidavits reads service-of-court emails in graph.mailbox,
+  # joins each one's attachments into one PDF, and saves it in the day
+  # folder's Affidavit folder. Only email received today is touched.
+  #
+  # Both folders sit directly under the Inbox. An Outlook rule moves the
+  # emails into `folder`; HRS moves each one it saves into `finished_folder`.
+  # The whole name must match (case ignored).
+  folder: "PASTE-FOLDER-NAME"
+  finished_folder: "PASTE-FINISHED-FOLDER-NAME"
+
+  # Only email with this phrase in its subject (case ignored) is handled, in
+  # case the rule catches something else.
+  subject_contains: "service of court document"
+
+  # A saved email gets done_category and is marked read. One that needs a
+  # person gets problem_category and stays in `folder`, unread. HRS skips any
+  # email with either, so nothing is handled twice. Outlook's built-in color
+  # categories need no setup; use your own names if you renamed them.
+  done_category: "Green category"
+  problem_category: "Red category"
+
 paths:
   # The folder that holds one folder per day (mm.dd.yyyy), each with
-  # Affidavit, CCIS, PTR and VIC inside. PDFs go into CCIS. Relative to the
+  # Affidavit, CCIS, PTR and VIC inside. CCIS PDFs go into CCIS, and
+  # affidavit PDFs into Affidavit. Relative to the
   # folder HRS runs from unless absolute. It must already exist; HRS stops rather
   # than create it, so a disconnected drive is caught. Use "test" (gitignored)
   # for trial runs, and the network folder for real ones. A UNC path
