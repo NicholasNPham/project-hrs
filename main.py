@@ -11,6 +11,11 @@
     python main.py --drive                        confirm or change the drive folder only
     python main.py --affidavits                   save today's new service emails as PDFs
 
+Add --date MM-DD-YY (or MM-DD-YYYY) to any run but --setup and --drive to
+catch up a missed day: that day's email, day folder, log, saved sheet and
+done marker are used in place of today's. Future dates are refused. Past
+that day's graph.check_until, the email is checked once, not waited for.
+
 Add --headless or --no-headless to any run to override ccis.headless for
 that run only; config.yaml is not changed.
 
@@ -82,6 +87,9 @@ from word_to_pdf import convert as convert_word
 # Anything outside these is replaced in file names. Windows refuses some
 # characters outright, and a stray one would fail the write for that person.
 UNSAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9'-]+")
+
+# --date: month and day of one or two digits, year of two or four.
+RUN_DATE = re.compile(r"(\d{1,2})-(\d{1,2})-(\d{2}|\d{4})")
 
 HISTORY = "criminal history"
 NO_RESULTS = "no results found"
@@ -190,13 +198,40 @@ def search_people(
     return outcomes
 
 
+def parse_run_date(text: str, today: date) -> date:
+    """Turn --date's MM-DD-YY or MM-DD-YYYY into a date no later than today.
+
+    Raises:
+        ValueError: If the text is not one of those forms, is not a real
+            date, or is after today.
+    """
+    match = RUN_DATE.fullmatch(text.strip())
+    if not match:
+        raise ValueError("--date must look like MM-DD-YY or MM-DD-YYYY.")
+    month, day, year = (int(part) for part in match.groups())
+    # Two digits mean this century; HRS has no use for dates before 2000.
+    if len(match.group(3)) == 2:
+        year += 2000
+    try:
+        run_date = date(year, month, day)
+    except ValueError:
+        raise ValueError("--date is not a real date.") from None
+    if run_date > today:
+        raise ValueError("--date cannot be in the future.")
+    return run_date
+
+
 def start(
-    interactive: bool = False, headless: bool | None = None, log_suffix: str = ""
+    interactive: bool = False,
+    headless: bool | None = None,
+    log_suffix: str = "",
+    run_date: date | None = None,
 ) -> tuple[dict, date]:
     """Load config and start the day's log. Returns the config and the run date.
 
     One date serves the log, the email search and the day folder, so a run
-    that crosses midnight does not split across two days.
+    that crosses midnight does not split across two days. run_date, from
+    --date, replaces today to catch up a missed day.
 
     When interactive, missing secrets start setup instead of stopping, and
     the drive folder is shown for the person to confirm or change. Both
@@ -219,8 +254,11 @@ def start(
     # After every load above, so a reload cannot undo it.
     if headless is not None:
         config["ccis"]["headless"] = headless
-    today = date.today()
+    today = run_date or date.today()
     setup_logging(config["paths"]["logs"] / f"{today:%Y-%m-%d}{log_suffix}.log")
+    if run_date is not None and run_date != date.today():
+        # A catch-up run appends to that day's log, so mark where it starts.
+        get_logger().info("Catching up a past day, run started %s", f"{datetime.now():%Y-%m-%d %H:%M}")
     return config, today
 
 
@@ -318,16 +356,18 @@ def run(
     force: bool = False,
     interactive: bool = False,
     headless: bool | None = None,
+    run_date: date | None = None,
 ) -> int:
     """Load config, read the sheet, search everyone ready, and print a summary.
 
-    With no path, the sheet comes from today's booking email, and the run
+    With no path, the sheet comes from the day's booking email, and the run
     is guarded so each day is searched once: a day already marked done is
     skipped unless force is set, and only a full email run marks it done.
     A run from a local file is never skipped and never marks the day,
-    since that file may not be today's sheet.
+    since that file may not be that day's sheet. run_date, from --date,
+    picks the day; otherwise it is today.
     """
-    config, today = start(interactive, headless)
+    config, today = start(interactive, headless, run_date=run_date)
     with single_run(config["paths"]["logs"]):
         return _guarded_run(config, today, path, limit, force)
 
@@ -348,10 +388,11 @@ def _guarded_run(
 
     if from_email and finished_today(folder):
         if not force:
-            log.info("Already ran today. Next run is tomorrow. "
-                     "Use --force to run today again.")
+            log.info("Already ran for %s. Use --force to run that day again.",
+                     f"{today:%m/%d/%Y}")
             return 0
-        log.warning("Today is already marked done; running again because of --force")
+        log.warning("%s is already marked done; running again because of --force",
+                    f"{today:%m/%d/%Y}")
 
     if from_email:
         path, sheet_name = fetch_from_email(config, today)
@@ -398,9 +439,13 @@ def _guarded_run(
     return 0
 
 
-def affidavits() -> int:
-    """Start the day's affidavit log, take the affidavit lock, and handle new emails."""
-    config, today = start(log_suffix=" affidavits")
+def affidavits(run_date: date | None = None) -> int:
+    """Start the day's affidavit log, take the affidavit lock, and handle new emails.
+
+    run_date, from --date, picks the day whose emails are handled and whose
+    folder and log they go to; otherwise it is today.
+    """
+    config, today = start(log_suffix=" affidavits", run_date=run_date)
     with single_run(config["paths"]["logs"], AFFIDAVIT_LOCK_FILE):
         return run_affidavits(config, today, graph_client(config), convert_word)
 
@@ -608,14 +653,24 @@ def _command(argv: list[str], interactive: bool) -> int:
                         help="override ccis.headless for this run only")
     parser.add_argument("--affidavits", action="store_true",
                         help="save today's new service emails into Affidavit")
+    parser.add_argument("--date", metavar="MM-DD-YY",
+                        help="run for this past day instead of today")
     args = parser.parse_args(argv)
 
+    run_date = None
+    if args.date is not None:
+        try:
+            run_date = parse_run_date(args.date, date.today())
+        except ValueError as error:
+            print(error)
+            return 2
+
     if args.affidavits:
-        if len(argv) != 1:
-            print("--affidavits is used on its own.")
+        if set(argv) - {"--affidavits", "--date", args.date}:
+            print("--affidavits is used on its own, or with --date.")
             return 2
         try:
-            return affidavits()
+            return affidavits(run_date)
         except SystemProblem as error:
             report_stop(f"Stopped: {error}")
             return 1
@@ -625,7 +680,7 @@ def _command(argv: list[str], interactive: bool) -> int:
             return 1
 
     if args.setup or args.drive:
-        if len(argv) != 1:
+        if len(argv) != 1 or run_date is not None:
             print("--setup and --drive are used on their own.")
             return 2
         try:
@@ -662,11 +717,12 @@ def _command(argv: list[str], interactive: bool) -> int:
             path = args.spreadsheet
             if args.email:
                 # A check reads the sheet only, so it leaves the drive alone.
-                path, _ = fetch_from_email(*start())
+                path, _ = fetch_from_email(*start(run_date=run_date))
             describe_layout(path)
             describe_people(read_people(path))
             return 0
-        return run(args.spreadsheet, args.limit, args.force, interactive, args.headless)
+        return run(args.spreadsheet, args.limit, args.force, interactive, args.headless,
+                   run_date)
     except SystemProblem as error:
         report_stop(f"Stopped: {error}")
         return 1

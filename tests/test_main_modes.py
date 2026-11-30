@@ -52,7 +52,7 @@ def calls(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Calls:
         state.drives += 1
         return False
 
-    def run(path, limit, force, interactive, headless) -> int:
+    def run(path, limit, force, interactive, headless, run_date=None) -> int:
         state.runs.append((path, limit, force, interactive, headless))
         return 0
 

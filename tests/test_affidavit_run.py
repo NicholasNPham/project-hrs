@@ -330,7 +330,7 @@ def test_nothing_personal_reaches_the_log_or_console(config: dict, log: Recorder
 def test_affidavits_flag_stands_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     """It cannot be mixed with a booking run's options."""
     called = []
-    monkeypatch.setattr(main, "affidavits", lambda: called.append(1) or 0)
+    monkeypatch.setattr(main, "affidavits", lambda run_date=None: called.append(1) or 0)
 
     assert main.main(["--affidavits", "--email"]) == 2
     assert main.main(["--affidavits", "--force"]) == 2
@@ -345,7 +345,7 @@ def test_affidavits_stop_is_reported(monkeypatch: pytest.MonkeyPatch, capsys: py
     bare.handlers = []
     monkeypatch.setattr(main, "get_logger", lambda: bare)
 
-    def stopped() -> int:
+    def stopped(run_date=None) -> int:
         raise SystemProblem("No folder under the Inbox named as affidavits.folder.")
 
     monkeypatch.setattr(main, "affidavits", stopped)

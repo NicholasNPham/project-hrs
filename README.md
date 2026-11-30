@@ -25,7 +25,7 @@ saved in that day's hearing folder before anyone gets to work.
 6. It prints a summary: records found, no results, needs a look by hand, and
    rows not searched.
 
-A scheduled task starts HRS early each weekday morning. If the email has not
+A scheduled task starts HRS early every morning. If the email has not
 arrived yet, HRS checks again every few minutes until a cutoff, then stops.
 A finished run leaves a marker in the day's folder, so a second run that day,
 from any computer, stops at once.
@@ -86,6 +86,7 @@ the booking email.
 python main.py --email                        use today's booking email
 python main.py --email --check                fetch it and read it, no CCIS
 python main.py --email --force                run again on a day already done
+python main.py --email --date 01-03-26        catch up a missed day (MM-DD-YY or MM-DD-YYYY)
 python main.py <spreadsheet.xlsx>             search everyone on a saved sheet
 python main.py <spreadsheet.xlsx> --limit 3   search the first 3 only
 python main.py <spreadsheet.xlsx> --check     read the sheet only, no CCIS
@@ -102,7 +103,7 @@ for that run only.
 3. As the account that will run it:
    `powershell -ExecutionPolicy Bypass -File .\install_task.ps1`
 
-The task starts `HRS.exe --email` early each weekday and retries every few
+The task starts `HRS.exe --email` early every day and retries every few
 minutes until a cutoff; the times are set in `install_task.ps1`. Keep `graph.check_until` and `graph.check_every_minutes` in
 `config.yaml` matching the task. The account must stay signed in so Chrome
 has a screen; a locked screen is fine.
